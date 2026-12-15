@@ -6,13 +6,13 @@ on:
   workflow_dispatch:        # lets you run it by hand with "Run workflow"
 
 permissions:
-  contents: read
+  contents: write           # to save history.json (rename tracking) back to this repo
   pages: write
   id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -23,6 +23,12 @@ jobs:
         with:
           node-version: 20
       - run: node build.js
+      - name: Save rename history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add history.json
+          git diff --cached --quiet || (git commit -m "Update share history" && git push)
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

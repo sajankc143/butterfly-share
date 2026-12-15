@@ -107,6 +107,7 @@ async function main() {
     }
     const s = all[key];
     s.count++;
+    if (o.fullImageUrl && (s.images = s.images || []).length < 1000 && !s.images.includes(o.fullImageUrl)) s.images.push(o.fullImageUrl);
     const id = o.observationId || o.fullImageUrl;
     if (id) { idToSlug[id] = key; if ((s.ids = s.ids || []).length < SAMPLE) s.ids.push(id); }
     // Same pick as the Species Summary card: featured first, then the newest
@@ -128,7 +129,16 @@ async function main() {
   console.log(`${Object.keys(aliases).length} renamed-species links kept working`);
   fs.writeFileSync('site/index.html',
     `<!DOCTYPE html><meta charset="utf-8"><meta name="robots" content="noindex"><script>location.replace("https://www.butterflyexplorers.com/")</script><a href="https://www.butterflyexplorers.com/">Butterfly Explorers</a>`);
-  fs.writeFileSync('site/robots.txt', 'User-agent: *\nAllow: /\n');
+  fs.writeFileSync('site/robots.txt', `User-agent: *\nAllow: /\nSitemap: ${SHARE_BASE}/sitemap-images.xml\n`);
+
+  // Image sitemap: each gallery species page and the photos on it, so Google Images can find them
+  const xml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const entries = Object.values(all).map(s =>
+    `<url><loc>${xml(`${GALLERY}?species_view=${speciesId(s.binomial, s.common)}`)}</loc>` +
+    (s.images || []).map(u => `<image:image><image:loc>${xml(u)}</image:loc></image:image>`).join('') + '</url>');
+  fs.writeFileSync('site/sitemap-images.xml',
+    '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" ' +
+    'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n' + entries.join('\n') + '\n</urlset>\n');
 
   // Small index for the fallback page: slug -> gallery link, grouped by species epithet
   const index = Object.values(all).map(s => ({

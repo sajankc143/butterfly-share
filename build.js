@@ -24,6 +24,36 @@ const bigImage = url => {
   return url;
 };
 
+// ---------- Rename tracking ----------
+// history.json (saved in the repo) remembers which observations belonged to which link,
+// so a renamed species keeps its old links working, with the new name and photo.
+const HISTORY_FILE = 'history.json';
+const SAMPLE = 50; // observation IDs remembered per species (enough to follow a rename)
+
+function loadHistory() {
+  try { return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch (e) { return { slugs: {}, aliases: {} }; }
+}
+
+function trackRenames(history, all, idToSlug) {
+  const aliases = Object.assign({}, history.aliases || {});
+  // A species link that disappeared: follow most of its old observations to their new link
+  Object.entries(history.slugs || {}).forEach(([oldSlug, ids]) => {
+    if (all[oldSlug]) return;
+    const votes = {};
+    ids.forEach(id => { const now = idToSlug[id]; if (now) votes[now] = (votes[now] || 0) + 1; });
+    const best = Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0];
+    if (best) aliases[oldSlug] = best;
+  });
+  // Follow chains (renamed twice), drop links that are live again or lead nowhere
+  Object.keys(aliases).forEach(a => {
+    if (all[a]) { delete aliases[a]; return; }
+    let t = aliases[a], hops = 0;
+    while (!all[t] && aliases[t] && hops++ < 20) t = aliases[t];
+    if (all[t]) aliases[a] = t; else delete aliases[a];
+  });
+  return aliases;
+}
+
 function page(s) {
   const title = `${s.binomial}${s.common ? ' (' + s.common + ')' : ''}`;
   const desc = `${s.count} photo${s.count !== 1 ? 's' : ''} of ${title} by Sajan K.C. and Anisha Sapkota on Butterfly Explorers.`;
@@ -65,6 +95,7 @@ async function main() {
   try { names = await (await fetch(NAMES_URL)).json(); } catch (e) {}
 
   const all = {};
+  const idToSlug = {};
   obs.forEach(o => {
     if (!o.species || /unknown/i.test(o.species)) return;
     const binomial = o.species.trim().split(/\s+/).slice(0, 2).join(' ');
@@ -76,6 +107,8 @@ async function main() {
     }
     const s = all[key];
     s.count++;
+    const id = o.observationId || o.fullImageUrl;
+    if (id) { idToSlug[id] = key; if ((s.ids = s.ids || []).length < SAMPLE) s.ids.push(id); }
     // Same pick as the Species Summary card: featured first, then the newest
     const r = s.rep;
     if ((o.isFeatured && !r.isFeatured) || (!!o.isFeatured === !!r.isFeatured && String(o.date || '') > String(r.date || ''))) s.rep = o;
@@ -84,9 +117,52 @@ async function main() {
   fs.rmSync('site', { recursive: true, force: true });
   fs.mkdirSync('site/s', { recursive: true });
   Object.values(all).forEach(s => fs.writeFileSync(`site/s/${s.slug}.html`, page(s)));
+
+  // Old links of renamed species: same page as the species' current one
+  const history = loadHistory();
+  const aliases = trackRenames(history, all, idToSlug);
+  Object.entries(aliases).forEach(([oldSlug, now]) => fs.writeFileSync(`site/s/${oldSlug}.html`, page(all[now])));
+  const slugs = {};
+  Object.values(all).forEach(s => { slugs[s.slug] = s.ids || []; });
+  fs.writeFileSync(HISTORY_FILE, JSON.stringify({ slugs, aliases }));
+  console.log(`${Object.keys(aliases).length} renamed-species links kept working`);
   fs.writeFileSync('site/index.html',
     `<!DOCTYPE html><meta charset="utf-8"><meta name="robots" content="noindex"><script>location.replace("https://www.butterflyexplorers.com/")</script><a href="https://www.butterflyexplorers.com/">Butterfly Explorers</a>`);
   fs.writeFileSync('site/robots.txt', 'User-agent: *\nAllow: /\n');
+
+  // Small index for the fallback page: slug -> gallery link, grouped by species epithet
+  const index = Object.values(all).map(s => ({
+    slug: s.slug,
+    epithet: s.binomial.split(' ')[1] ? s.binomial.split(' ')[1].toLowerCase() : '',
+    url: `${GALLERY}?species_view=${speciesId(s.binomial, s.common)}`
+  }));
+  fs.writeFileSync('site/species-index.json', JSON.stringify(index));
+
+  // Fallback for links that no longer exist (renamed or brand-new species)
+  fs.writeFileSync('site/404.html', `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<title>Butterfly Explorers</title>
+<script>
+(function () {
+  var GALLERY = ${JSON.stringify(GALLERY)};
+  var obs = new URLSearchParams(location.search).get('obs');
+  // Observation links never depend on the species name: open the observation directly
+  if (obs) { location.replace(GALLERY + '?obs=' + encodeURIComponent(obs)); return; }
+  var file = location.pathname.split('/').pop();
+  if (location.pathname.indexOf('/s/') !== 0 || file.slice(-5) !== '.html') { location.replace('https://www.butterflyexplorers.com/'); return; }
+  var parts = file.slice(0, -5).split('-');
+  var epithet = parts.length > 1 ? parts.slice(1).join('-') : parts[0];
+  var search = GALLERY + '?species=' + encodeURIComponent(parts.join(' '));
+  fetch('/species-index.json').then(function (r) { return r.json(); }).then(function (list) {
+    // Same species epithet under a new genus (the usual kind of rename)
+    var same = list.filter(function (x) { return x.epithet === epithet; });
+    if (same.length === 1) { location.replace(same[0].url); return; }
+    location.replace(same.length > 1 ? GALLERY + '?species=' + encodeURIComponent(epithet) : search);
+  }).catch(function () { location.replace(search); });
+})();
+</script>
+</head><body><p><a href="https://www.butterflyexplorers.com/">Butterfly Explorers</a></p></body></html>
+`);
   console.log(`Built ${Object.keys(all).length} share pages from ${obs.length} observations`);
 }
 
